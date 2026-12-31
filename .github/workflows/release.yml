@@ -105,7 +105,7 @@ jobs:
           pip install -r backend/requirements.txt
           pip install pyinstaller pywebview imageio-ffmpeg
 
-      - name: Package Linux Desktop Application
+      - name: Package Linux Desktop Application (.tar.gz, .deb, .rpm, .AppImage)
         run: |
           mkdir -p release-artifacts/linux
           pyinstaller --noconfirm --onedir --windowed \
@@ -116,6 +116,54 @@ jobs:
             backend/app/main.py
           cd dist
           tar -czvf ../release-artifacts/linux/UniversalFileStudio-Linux-x86_64.tar.gz UniversalFileStudio-Linux-x86_64/
+          cd ..
+
+          NFPM_VER="2.41.1"
+          curl -sSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VER}/nfpm_${NFPM_VER}_Linux_x86_64.tar.gz" | tar -xz -C /tmp nfpm
+          VER="${GITHUB_REF_NAME#v}"
+          VER="${VER:-1.0.18}"
+          cat << 'EOF' > /tmp/nfpm.yaml
+          name: "universal-file-studio"
+          arch: "amd64"
+          platform: "linux"
+          version: "${VERSION}"
+          section: "utils"
+          priority: "optional"
+          maintainer: "Aditya Patra <adityapatra@users.noreply.github.com>"
+          description: "Local-first universal file conversion studio powered by 9 CLI engines"
+          homepage: "https://github.com/AdityaPatra-dev/universal-file-studio"
+          contents:
+            - src: ./dist/UniversalFileStudio-Linux-x86_64/
+              dst: /opt/universal-file-studio
+            - src: /opt/universal-file-studio/UniversalFileStudio-Linux-x86_64
+              dst: /usr/local/bin/universal-file-studio
+              type: symlink
+          EOF
+          VERSION="${VER}" /tmp/nfpm pkg -p deb -f /tmp/nfpm.yaml -t "release-artifacts/linux/UniversalFileStudio-Linux-x86_64.deb"
+          VERSION="${VER}" /tmp/nfpm pkg -p rpm -f /tmp/nfpm.yaml -t "release-artifacts/linux/UniversalFileStudio-Linux-x86_64.rpm"
+
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp -r dist/UniversalFileStudio-Linux-x86_64/* AppDir/usr/bin/
+          cat << 'EOF' > AppDir/AppRun
+          #!/usr/bin/env bash
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "${HERE}/usr/bin/UniversalFileStudio-Linux-x86_64" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+          cat << 'EOF' > AppDir/universal-file-studio.desktop
+          [Desktop Entry]
+          Name=Universal File Studio
+          Exec=UniversalFileStudio-Linux-x86_64
+          Icon=universal-file-studio
+          Type=Application
+          Categories=Utility;
+          EOF
+          cp AppDir/universal-file-studio.desktop AppDir/usr/share/applications/
+          python3 -c "import zlib, struct; w,h=64,64; raw=b''.join(b'\x00'+b'\x3b\x82\xf6\xff'*w for _ in range(h)); chunk=lambda t,d: struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff); png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b''); open('AppDir/universal-file-studio.png','wb').write(png)"
+          cp AppDir/universal-file-studio.png AppDir/usr/share/icons/hicolor/256x256/apps/universal-file-studio.png
+          curl -sSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 /tmp/appimagetool AppDir "release-artifacts/linux/UniversalFileStudio-Linux-x86_64.AppImage"
 
       - name: Upload Linux Artifact
         uses: actions/upload-artifact@v4
@@ -156,7 +204,8 @@ jobs:
           pip install -r backend/requirements.txt
           pip install pyinstaller pywebview imageio-ffmpeg
 
-      - name: Package Windows Executable
+      - name: Package Windows Executable (.zip & Setup .exe)
+        shell: pwsh
         run: |
           mkdir release-artifacts\windows
           pyinstaller --noconfirm --onedir --windowed `
@@ -166,6 +215,31 @@ jobs:
             --collect-all imageio_ffmpeg `
             backend/app/main.py
           Compress-Archive -Path dist\UniversalFileStudio-Windows-x64 -DestinationPath release-artifacts\windows\UniversalFileStudio-Windows-x64.zip
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) { choco install innosetup -y; $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          $iss = @"
+          [Setup]
+          AppName=Universal File Studio
+          AppVersion=1.0.18
+          DefaultDirName={autopf}\Universal File Studio
+          DefaultGroupName=Universal File Studio
+          OutputDir=release-artifacts\windows
+          OutputBaseFilename=UniversalFileStudio-Windows-x64-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          [Files]
+          Source: "dist\UniversalFileStudio-Windows-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+          [Icons]
+          Name: "{group}\Universal File Studio"; Filename: "{app}\UniversalFileStudio-Windows-x64.exe"
+          Name: "{autodesktop}\Universal File Studio"; Filename: "{app}\UniversalFileStudio-Windows-x64.exe"
+          "@
+          Set-Content -Path installer.iss -Value $iss
+          & $iscc installer.iss
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
@@ -206,9 +280,9 @@ jobs:
           pip install -r backend/requirements.txt
           pip install pyinstaller pywebview imageio-ffmpeg
 
-      - name: Package macOS App
+      - name: Package macOS App (.zip & .dmg)
         run: |
-          mkdir -p release-artifacts/macos
+          mkdir -p release-artifacts/macos dmg-stage
           pyinstaller --noconfirm --onedir --windowed \
             --name "UniversalFileStudio-macOS" \
             --add-data "frontend/dist:frontend/dist" \
@@ -217,6 +291,10 @@ jobs:
             backend/app/main.py
           cd dist
           zip -r ../release-artifacts/macos/UniversalFileStudio-macOS-Universal.zip UniversalFileStudio-macOS.app
+          cd ..
+          cp -R dist/UniversalFileStudio-macOS.app dmg-stage/
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create -volname "Universal File Studio" -srcfolder dmg-stage -ov -format UDZO release-artifacts/macos/UniversalFileStudio-macOS-Universal.dmg
 
       - name: Upload macOS Artifact
         uses: actions/upload-artifact@v4
@@ -238,10 +316,11 @@ jobs:
         with:
           path: all-dist
 
-      - name: Display & Flatten Release Assets
+      - name: Display, Checksum & Flatten Release Assets
         run: |
           mkdir -p final-release-assets
           find all-dist -type f -exec cp -v {} final-release-assets/ \;
+          (cd final-release-assets && sha256sum * > SHA256SUMS)
           ls -lh final-release-assets/
 
       - name: Create GitHub Release with Binary Attachments
